@@ -1,0 +1,426 @@
+SmartCampus Assistant — Multi-Agent Campus Support System
+Multi-Agent Systems for Productivity & Assistants
+1) Problem & solution pitch (elevator)
+
+Problem: Students and faculty on a large campus face fragmented information (schedules, events, notices, lab booking, course Q&A, and admin requests). Current tools are siloed and manual — students miss events, booking conflicts occur, and routine admin requests overload staff.
+
+Solution (SmartCampus Assistant): A modular multi-agent platform that coordinates specialized agents to provide a single conversational and programmatic interface for campus needs: schedule/event concierge, room/lab booking agent, course Q&A tutor agent (LLM-powered), admin-request agent (form handling + approvals), and monitoring/analytics agents. The system uses sessions & long-term memory, supports long-running workflows (pause/resume), uses custom tools (MCP for bookings, email/sms tools), and includes observability and evaluation pipelines. Public code + writeup + optional demo video.
+
+Value: Improves student experience, reduces admin workload, increases booking efficiency, and provides analytics for the institution.
+
+
+---
+
+2) Minimum required demonstrations (how project covers the brief)
+
+Multi-agent system:
+
+LLM-powered Tutor Agent.
+
+Parallel agents: booking + notification agents run concurrently.
+
+Sequential agents: approval workflow (student → faculty → admin).
+
+Loop agents: follow-up reminder loop until booking confirmed.
+
+
+Tools:
+
+MCP (Meeting/Calendar/Booking Planner) — custom tool for schedule conflict detection.
+
+Built-in tools: Google Calendar API (or calendar emulator for demo), code execution sandbox for tutor agent to run safe code snippets.
+
+OpenAPI tools: expose booking and admin endpoints with OpenAPI spec.
+
+
+Long-running ops: Pause and resume booking approval workflows.
+
+Sessions & Memory:
+
+InMemorySessionService for session state.
+
+Long-term Memory Bank (SQLite/Redis or vector DB) to store user preferences and past interactions.
+
+
+Context engineering: Context compaction module to summarize long chat histories into short context blocks.
+
+Observability: Logging (structured), tracing (OpenTelemetry), metrics (Prometheus).
+
+Agent evaluation: automated test harness + human evaluation rubric (accuracy, relevance, completion rate).
+
+A2A Protocol: Agent-to-agent messaging bus over Redis Streams / Kafka.
+
+Deployment: Docker + Kubernetes or single-node Docker Compose for demo.
+
+
+
+---
+
+3) High-level architecture
+
+1. API Layer (FastAPI) — user chat UI & REST API.
+
+
+2. Agent Orchestrator — routes user requests to appropriate agents, manages sessions & memories.
+
+
+3. Agents (microservices or processes):
+
+Conductor Agent (orchestrator logic & A2A protocol)
+
+Tutor Agent (LLM + small toolset for code evaluation)
+
+Booking Agent (MCP) (calendar logic, conflict resolution)
+
+Notification Agent (email/SMS/push)
+
+Admin Agent (approval workflows)
+
+Analytics Agent (metrics, logs aggregator)
+
+
+
+4. Tooling Layer: Google Calendar connector (or mock), SMTP, SMS gateway (Twilio), Code Execution sandbox (restricted).
+
+
+5. State & Memory: Redis for sessions & pub/sub; SQLite + vector DB (like FAISS or Weaviate) for long-term memory.
+
+
+6. Observability: OpenTelemetry → Jaeger, Prometheus metrics, ELK/Graylog for logs.
+
+
+7. Frontend: React single-page app (chat + booking UI) or simple HTML demo.
+
+
+
+
+---
+
+4) Tech stack (suggested)
+
+Backend: Python 3.11, FastAPI
+
+Agent orchestration: custom Python agent framework or LangChain-style architecture (you can implement minimal orchestration yourself).
+
+LLM: OpenAI API (gpt-5 family or GPT-4X if available). Use instruction-tuning prompts and tool invocation protocol.
+
+Session store & message bus: Redis (streams + key/value)
+
+Long-term memory: SQLite (structured) + FAISS (vector store) or simple persisted embeddings
+
+Containerization: Docker, orchestration Kubernetes (optional)
+
+Observability: OpenTelemetry, Prometheus, Jaeger
+
+Frontend: React + Tailwind (optional), or simple HTML for demo
+
+CI/CD: GitHub Actions
+
+Database: Postgres (for core data) — optional for demo, SQLite acceptable
+
+
+
+---
+
+5) Repo structure (suggested)
+
+smartcampus/
+├─ README.md
+├─ docs/
+│  ├─ architecture.md
+│  ├─ deployment.md
+│  └─ evaluation.md
+├─ api/
+│  ├─ main.py            # FastAPI app
+│  └─ openapi.yaml
+├─ agents/
+│  ├─ orchestrator/
+│  │  └─ orchestrator.py
+│  ├─ tutor_agent/
+│  │  └─ tutor_agent.py
+│  ├─ booking_agent/
+│  │  └─ booking_agent.py
+│  └─ admin_agent/
+├─ tools/
+│  ├─ mcp.py             # Meeting/Calendar Planner tool
+│  ├─ email_tool.py
+│  └─ calendar_connector.py
+├─ sessions/
+│  └─ session_service.py
+├─ memory/
+│  └─ memory_bank.py
+├─ infra/
+│  ├─ docker-compose.yml
+│  └─ k8s/
+├─ tests/
+│  ├─ test_agents.py
+│  └─ evaluation/
+└─ demo/
+   └─ demo_script.md
+
+
+---
+
+6) Key components — details & sample code snippets
+
+a) Session & Memory (session_service.py)
+
+Use Redis for ephemeral sessions, SQLite + embeddings for long-term memories. (Below is compact pseudo/production-ready sample.)
+
+# sessions/session_service.py
+import redis, json
+from uuid import uuid4
+r = redis.Redis(host="redis", port=6379, decode_responses=True)
+
+class InMemorySessionService:
+    def create_session(self, user_id):
+        sid = str(uuid4())
+        r.hset(f"session:{sid}", mapping={"user_id": user_id, "state": json.dumps({})})
+        return sid
+    def get_state(self, sid):
+        raw = r.hgetall(f"session:{sid}") or {}
+        return json.loads(raw.get("state","{}"))
+    def update_state(self, sid, new_state):
+        r.hset(f"session:{sid}", mapping={"state": json.dumps(new_state)})
+
+b) MCP (Meeting/Calendar Planner) — basic conflict check
+
+# tools/mcp.py
+from datetime import datetime
+def conflicts(existing_events, candidate_start, candidate_end):
+    for ev in existing_events:
+        s = datetime.fromisoformat(ev['start'])
+        e = datetime.fromisoformat(ev['end'])
+        if not (candidate_end <= s or candidate_start >= e):
+            return True, ev
+    return False, None
+
+c) Agent orchestration sketch (orchestrator.py)
+
+# agents/orchestrator/orchestrator.py
+from tools.mcp import conflicts
+from sessions.session_service import InMemorySessionService
+
+session_service = InMemorySessionService()
+
+def handle_user_input(user_id, user_input, session_id=None):
+    # create or fetch session
+    if not session_id:
+        session_id = session_service.create_session(user_id)
+    state = session_service.get_state(session_id)
+
+    # simple routing: keywords -> agent
+    if "book" in user_input or "room" in user_input:
+        return invoke_booking_agent(user_input, state, session_id)
+    if "question" in user_input or "how" in user_input:
+        return invoke_tutor_agent(user_input, state, session_id)
+    # fallback to chat/llm agent
+    return invoke_tutor_agent(user_input, state, session_id)
+
+d) Long-running workflow (booking approval)
+
+Workflow saved in DB with status: pending/approved/rejected.
+
+Use Redis streams for notifications to the Notification Agent; allow pause/resume by saving step pointer in session state.
+
+
+
+---
+
+7) Tooling & OpenAPI endpoints (examples)
+
+POST /chat — chat with the system (session-aware).
+
+POST /booking/request — create booking request, returns workflow id.
+
+GET /booking/{id} — check workflow status.
+
+POST /openapi/tools/calendar — OpenAPI tool for calendar reads/writes.
+
+
+Provide a generated openapi.yaml for endpoints and tool declarations (use FastAPI to auto-generate).
+
+
+---
+
+8) Context engineering & compaction
+
+Keep only last N messages + last system summary.
+
+Implement summarizer agent: when conversation > X tokens, call an LLM prompt to produce a 3–5 sentence summary and store as condensed_context in memory. Use as part of new prompt to reduce token use and keep important facts.
+
+
+
+---
+
+9) Observability & logging
+
+Logging: structured JSON logs (include request_id, session_id, agent_id, action, latency).
+
+Tracing: instrument FastAPI & agents using OpenTelemetry, export to Jaeger for distributed traces.
+
+Metrics: Prometheus counters for requests, agent latencies, booking success rate, approval times.
+
+Error monitoring: Sentry (optional).
+
+
+
+---
+
+10) Agent evaluation & metrics
+
+Automated:
+
+Unit tests for booking conflict logic, session handling, API endpoints.
+
+Synthetic scenarios: run 1000 simulated booking requests with randomized overlapping times; measure conflicts correctly detected.
+
+
+Human eval (for LLM outputs):
+
+Accuracy: Are answers factually correct? (binary)
+
+Helpfulness: 1–5 Likert.
+
+Hallucination rate: % with fabricated facts.
+
+Completion Rate: % of workflows completed without manual admin adjustments.
+
+
+A/B tests: Compare default prompt vs. tuned prompting for tutor agent.
+
+
+---
+
+11) Security & Ethics
+
+Data privacy: do not store PII in embeddings or logs; encrypt sensitive data at rest. Provide data retention policy.
+
+Safe code execution: run code examples in sandboxed container (resource/time limits).
+
+Moderation: filter user inputs for policy violations and route abusive content to human review.
+
+Explainability: log tool invocations and reasons for agent decisions (audit trail).
+
+
+
+---
+
+12) Deployment plan (demo vs production)
+
+Demo (single machine):
+
+Docker Compose with services: api, redis, sqlite (or postgres), vector-store emulator.
+
+Command: docker compose up --build
+
+
+Production:
+
+Containerize each agent as microservice; deploy on Kubernetes.
+
+Use Horizontal Pod Autoscaler for agent services.
+
+Use managed vector DB if available; secure secrets via vault.
+
+
+
+---
+
+13) Deliverables (what to submit)
+
+1. Public GitHub repo with code and README (detailed setup + run instructions).
+
+
+2. Writeup (docs/architecture.md) describing architecture decisions, data flows, and evaluation.
+
+
+3. Demo script + sample dataset (fake student accounts, sample events).
+
+
+4. Short video (bonus) — 3–4 minute walkthrough demoing chat booking flow and approval workflow.
+
+
+5. Evaluation report with metrics & sample transcripts showing multi-agent interactions.
+
+
+
+
+---
+
+14) Suggested timeline (2–4 week plan)
+
+Week 1: Project scaffolding, session & memory, API, and Booking Agent (MCP).
+
+Week 2: Tutor Agent (LLM) + basic frontend + tool integration.
+
+Week 3: Long-running workflows, notifications, observability.
+
+Week 4: Testing, evaluation, documentation, create demo video.
+
+
+
+---
+
+15) Sample README snippet (use in repo)
+
+# SmartCampus Assistant
+Multi-agent capstone project providing campus chat, booking, and tutoring.
+
+## Quickstart (demo)
+1. Install Docker & docker-compose.
+2. `docker compose up --build`
+3. Open http://localhost:8000/docs for API or http://localhost:3000 for demo UI.
+
+## Features
+- LLM-powered Tutor Agent
+- Booking Agent with MCP conflict solver
+- Long-running approval workflows
+- Sessions & long-term memory
+- Observability: Prometheus + Jaeger
+
+## Evaluation
+See docs/evaluation.md for test harness & human eval rubric.
+
+
+---
+
+16) Example chat & agent interaction transcript (for writeup)
+
+User: “Book a seminar room for AI Club, Nov 25, 3–5 PM.”
+Orchestrator → Booking Agent (MCP).
+Booking Agent: checks calendar → finds conflict with club choir → initiates approval workflow → notifies faculty approver.
+Notification Agent sends email. Faculty approves → Booking Agent confirms → Notification sends booking confirmation to user.
+
+Show actual API payloads & logs in the writeup.
+
+
+---
+
+17) Bonus: Demo video plan (for extra points)
+
+Duration: 3–5 minutes.
+
+Storyboard:
+
+1. 20s — Project intro & problem statement.
+
+
+2. 90s — Live demo: Chat booking, conflict resolution, approval flow (show logs/tracing).
+
+
+3. 60s — Show tutor agent answering an academic question and running small code snippet in sandbox.
+
+
+4. 30s — Explain architecture diagram & observability metrics.
+
+
+5. 20s — Closing & link to GitHub.
+
+
+
+Tools: Record screen (OBS), overlays for architecture, subtitles.
+
+
+
+---
